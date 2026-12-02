@@ -1,11 +1,6 @@
 import CoreGraphics
 import Foundation
 
-enum CoverChoice: String, CaseIterable, Identifiable, Sendable {
-    case automatic = "自动判断", concrete = "具体", abstract = "抽象"
-    var id: Self { self }
-}
-
 enum BriefStyleChoice: Equatable, Sendable {
     case automatic
     case builtIn(Style)
@@ -20,20 +15,16 @@ enum BriefRevision: String, CaseIterable, Identifiable, Sendable {
 struct BriefCover: Sendable {
     let id = UUID()
     let image: CGImage
-    let kind: CoverChoice
-    let explanation: String
-    let foregroundSubject: Bool
 }
 
 struct CoverWork: Sendable {
     let prompt: String
     let reading: BriefReading
-    let choice: CoverChoice
     let music: Style
 
     func draw(_ token: Cancellation) async -> BriefCover? {
         guard !Task.isCancelled else { return nil }
-        return BriefCoverRenderer.render(prompt: prompt, reading: reading, choice: choice, music: music,
+        return BriefCoverRenderer.render(prompt: prompt, reading: reading, music: music,
                                          variation: UInt64.random(in: .min ... .max), cancellation: token)
     }
 }
@@ -52,9 +43,12 @@ struct BriefReading: Sendable {
 
     let scene: Scene?
     let subjects: [Subject]
+    let location: String?
     let mood: Mood
     let light: Light
     let rain: Bool
+    let dimAfternoon: Bool
+    let soakedShoes: Bool
     let style: Style
 
     init(_ prompt: String) {
@@ -75,7 +69,7 @@ struct BriefReading: Sendable {
             (.book, ["看书", "一本书", "书本", "书页", "阅读", "book", "reading"]),
             (.cat, ["小猫", "猫咪", "一只猫", "黑猫", "橘猫", "猫", "cat", "kitten"]),
             (.dog, ["小狗", "狗狗", "一只狗", "柴犬", "dog", "puppy"]),
-            (.person, ["一个人", "两个人", "散步", "奔跑", "行人", "女孩", "男孩", "孩子", "背影", "person", "people", "walking", "running", "girl", "boy", "child"]),
+            (.person, ["一个人", "两个人", "散步", "走在", "走过", "漫步", "奔跑", "行人", "女孩", "男孩", "孩子", "背影", "person", "people", "walking", "running", "girl", "boy", "child"]),
             (.flower, ["花朵", "玫瑰", "向日葵", "花束", "flower", "rose", "bouquet"]),
             (.bicycle, ["自行车", "骑车", "单车", "bicycle", "biking", "cycling"]),
             (.boat, ["小船", "渔船", "帆船", "船只", "boat", "sailboat"]),
@@ -83,7 +77,9 @@ struct BriefReading: Sendable {
         ]
         let mentalImages = ["心里下雨", "心里有雨", "心里放晴", "心中的海", "心里的海岸", "心里的一束光"]
         let literal = BriefWords(mentalImages.reduce(prompt) { $0.replacingOccurrences(of: $1, with: "") })
-        scene = places.first { literal.has($0.1) }?.0
+        let recognizedLocation = literal.has(["伦敦", "倫敦", "london"]) ? "London" : nil
+        location = recognizedLocation
+        scene = places.first { literal.has($0.1) }?.0 ?? (recognizedLocation == nil ? nil : .street)
         var literalObjects = objects.filter { literal.has($0.1) }.map(\.0)
         if words.has(["两个人", "two people"]), let person = literalObjects.firstIndex(of: .person) {
             literalObjects.insert(.person, at: person)
@@ -111,7 +107,10 @@ struct BriefReading: Sendable {
         } else {
             light = .day
         }
-        rain = literal.has(["下雨", "雨夜", "雨后", "雨天", "雨水", "rain", "rainy"])
+        soakedShoes = literal.has(["鞋子都湿透", "鞋子湿透", "鞋都湿透", "鞋都湿了", "soaked shoes", "wet shoes"])
+        rain = soakedShoes || literal.has(["下雨", "雨夜", "雨后", "雨天", "雨水", "rain", "rainy"])
+        dimAfternoon = literal.has(["下午", "午後", "afternoon"]) &&
+            literal.has(["像晚上", "像夜晚", "像深夜", "仿佛是晚上", "feels like night", "as dark as night"])
 
         let explicit: [(Style, [String])] = [
             (.lofi, ["lo-fi", "lofi", "低保真"]), (.jazz, ["爵士", "jazz", "swing jazz"]),
@@ -137,15 +136,6 @@ struct BriefReading: Sendable {
         else { style = .warm }
     }
 
-    var automaticKind: CoverChoice {
-        scene == nil && subjects.isEmpty ? .abstract : .concrete
-    }
-
-    var literalSubjects: String {
-        var seen: Set<Subject> = []
-        let names = subjects.filter { seen.insert($0).inserted }.map(\.rawValue)
-        return ([scene?.rawValue].compactMap { $0 } + names).joined(separator: "、")
-    }
 }
 
 private struct BriefWords {
@@ -169,12 +159,11 @@ private struct BriefWords {
 }
 
 enum BriefCoverRenderer {
-    static func render(prompt: String, reading: BriefReading, choice: CoverChoice, music: Style,
+    static func render(prompt: String, reading: BriefReading, music: Style,
                        variation: UInt64, cancellation: Cancellation) -> BriefCover? {
         guard !cancellation.isCancelled, var painter = CoverPainter(prompt: prompt, variation: variation) else { return nil }
-        let kind = choice == .automatic ? reading.automaticKind : choice
         let palette = CoverColors(style: music, reading: reading)
-        if kind == .concrete {
+        if reading.scene != nil || !reading.subjects.isEmpty {
             painter.scene(reading, palette)
         } else {
             painter.abstract(reading.mood, palette)
@@ -182,14 +171,6 @@ enum BriefCoverRenderer {
         guard !cancellation.isCancelled else { return nil }
         painter.texture(palette)
         guard !cancellation.isCancelled, let image = painter.context.makeImage() else { return nil }
-        let explanation: String
-        if kind == .concrete {
-            explanation = reading.literalSubjects.isEmpty ? "手动选择具体图 · 用静物和光线表达氛围"
-                : "识别到 \(reading.literalSubjects) · 色调随配乐风格和句子氛围调整"
-        } else {
-            explanation = choice == .automatic ? "未识别到具体绘制主体 · 用色彩、光影与纹理表现氛围" : "手动选择抽象配图"
-        }
-        return BriefCover(image: image, kind: kind, explanation: explanation,
-                          foregroundSubject: kind == .concrete && (reading.scene == .cafe || !reading.subjects.isEmpty || reading.scene == nil))
+        return BriefCover(image: image)
     }
 }

@@ -412,8 +412,7 @@ final class Studio: ObservableObject {
         }
     }
 
-    func create(patch: ClosedRange<Double>? = nil, styleChoice: BriefStyleChoice? = nil,
-                coverChoice: CoverChoice = .automatic, keepCover: Bool = false) {
+    func create(patch: ClosedRange<Double>? = nil, styleChoice: BriefStyleChoice? = nil, keepCover: Bool = false) {
         guard !working else { return }
         guard canGenerate else {
             publish("请填写配乐说明（最多 4,000 字节），并确认时长和 BPM 范围。", error: true)
@@ -426,7 +425,7 @@ final class Studio: ObservableObject {
         let selectedEngine: RenderEngine = localComparison ? engine : .cloud
         let selectedFolder = modelFolder
         let retry: () -> Void = { [weak self] in
-            self?.create(patch: patch, styleChoice: styleChoice, coverChoice: coverChoice, keepCover: keepCover)
+            self?.create(patch: patch, styleChoice: styleChoice, keepCover: keepCover)
         }
         let key = selectedEngine == .cloud ? cloudKey() : nil
         if selectedEngine == .cloud && key == nil {
@@ -456,7 +455,7 @@ final class Studio: ObservableObject {
         let inherited = take.flatMap { briefResults[$0.id] }
         let shouldDraw = isBrief && patch == nil && !keepCover
         let imageWork = shouldDraw ? reading.map {
-            CoverWork(prompt: request.prompt, reading: $0, choice: coverChoice, music: request.style)
+            CoverWork(prompt: request.prompt, reading: $0, music: request.style)
         } : nil
         let workspace: PreviewStorage
         do { workspace = try storage ?? PreviewStorage(root: previewRoot); storage = workspace }
@@ -520,7 +519,7 @@ final class Studio: ObservableObject {
                         publish(error.localizedDescription, error: true,
                                 summary: "音乐可试听 · 配图未生成。\(error.localizedDescription)",
                                 cloudFailure: error as? CloudError,
-                                retry: { [weak self] in self?.redrawCover(coverChoice) })
+                                retry: { [weak self] in self?.redrawCover() })
                     } else {
                         publish(nil, phase: .success)
                     }
@@ -566,25 +565,25 @@ final class Studio: ObservableObject {
         return BriefArrangement(request: request, baseline: Recipe(style: effective), name: effective.rawValue, choice: selection)
     }
 
-    func reworkBrief(_ revision: BriefRevision, style: BriefStyleChoice, cover choice: CoverChoice) {
+    func reworkBrief(_ revision: BriefRevision, style: BriefStyleChoice) {
         guard mode == .text, hasBriefResult, !working else { return }
         if revision == .artwork {
-            redrawCover(choice)
+            redrawCover()
         } else {
-            create(styleChoice: style, coverChoice: choice, keepCover: revision == .music)
+            create(styleChoice: style, keepCover: revision == .music)
         }
     }
 
-    private func redrawCover(_ choice: CoverChoice) {
+    private func redrawCover() {
         guard canRedrawCover, let current = take, let existing = briefResults[current.id] else { return }
         let written = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = written.isEmpty ? current.request.prompt : written
-        let imageWork = CoverWork(prompt: text, reading: BriefReading(text), choice: choice, music: current.request.style)
+        let imageWork = CoverWork(prompt: text, reading: BriefReading(text), music: current.request.style)
         let key = localComparison ? nil : cloudKey()
         if !localComparison && key == nil {
             let reason = CloudError.missingKey.localizedDescription
             publish(reason, error: true, summary: "配图未生成 · 尚未连接 Stability",
-                    cloudFailure: .missingKey, retry: { [weak self] in self?.redrawCover(choice) })
+                    cloudFailure: .missingKey, retry: { [weak self] in self?.redrawCover() })
             return
         }
         let count = UserDefaults.standard.bool(forKey: Self.cloudCandidatesPreference) ? 2 : 1
@@ -607,7 +606,7 @@ final class Studio: ObservableObject {
                 else { error = CloudError.incompatibleImage }
                 publish(error.localizedDescription, error: true,
                         summary: "配图未更新 · \(error.localizedDescription)", cloudFailure: error as? CloudError,
-                        retry: { [weak self] in self?.redrawCover(choice) })
+                        retry: { [weak self] in self?.redrawCover() })
             }
             cancellation = nil
             generationTask = nil

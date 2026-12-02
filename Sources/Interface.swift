@@ -137,9 +137,9 @@ private struct HomePanel: View {
             .accessibilityLabel(studio.working ? "取消当前操作" : studio.canRetryGeneration ? "重试生成" : "生成 BGM")
             .keyboardShortcut(.return, modifiers: [.command])
             .popover(isPresented: $showBriefOptions, arrowEdge: .bottom) {
-                BriefOptionsPanel(studio: studio, redo: false) { _, style, art in
+                BriefOptionsPanel(studio: studio, redo: false) { _, style in
                     showBriefOptions = false
-                    studio.create(styleChoice: style, coverChoice: art)
+                    studio.create(styleChoice: style)
                 }
             }
             if studio.mode == .video {
@@ -156,9 +156,9 @@ private struct HomePanel: View {
                       : (!studio.canGenerate || studio.take == nil))
             .accessibilityLabel("重新生成")
             .popover(isPresented: $showRevision, arrowEdge: .bottom) {
-                BriefOptionsPanel(studio: studio, redo: true) { revision, style, art in
+                BriefOptionsPanel(studio: studio, redo: true) { revision, style in
                     showRevision = false
-                    studio.reworkBrief(revision, style: style, cover: art)
+                    studio.reworkBrief(revision, style: style)
                 }
             }
             if studio.mode == .video {
@@ -209,19 +209,11 @@ private struct CassetteChamber: View {
                         .accessibilityHidden(true)
                 }
                 if studio.mode == .text && studio.hasBriefResult {
-                    briefAperture
-                        .frame(width: width * 0.81, height: height * 0.404)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .position(x: width * 0.50, y: height * 0.38)
+                    cassetteLabel(in: geometry.size) { briefAperture }
                 } else if studio.video == nil || studio.mode == .text {
-                    emptyTray
-                        .frame(width: width * 0.88, height: height * 0.76)
-                        .position(x: width * 0.50, y: height * 0.51)
+                    cassetteLabel(in: geometry.size) { emptyTray }
                 } else {
-                    aperture
-                        .frame(width: width * 0.81, height: height * 0.404)
-                        .clipShape(RoundedRectangle(cornerRadius: 6))
-                        .position(x: width * 0.50, y: height * 0.38)
+                    cassetteLabel(in: geometry.size) { aperture }
                     Button("换片", action: studio.chooseVideo)
                         .buttonStyle(KeyFace(small: true)).disabled(studio.working)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -239,29 +231,32 @@ private struct CassetteChamber: View {
         }
     }
 
+    private func cassetteLabel<Content: View>(in size: CGSize, @ViewBuilder content: () -> Content) -> some View {
+        let frame = CassetteLabelMask.frame(in: size)
+        return content()
+            .frame(width: frame.width, height: frame.height)
+            .clipShape(CassetteLabelMask())
+            .position(x: frame.midX, y: frame.midY)
+    }
+
+    @ViewBuilder
     private var briefAperture: some View {
-        GeometryReader { area in
-            if let cover = studio.currentBriefCover {
-                Image(decorative: cover.image, scale: 1)
-                    .resizable().scaledToFill()
-                    .frame(width: area.size.width, height: area.size.height,
-                           alignment: cover.foregroundSubject ? .bottom : .center)
-                    .clipped()
-                    .accessibilityLabel("\(cover.kind.rawValue)配图")
-                    .help(cover.explanation)
-            } else {
-                Text("配图待补 · 可继续试听")
-                    .font(.system(size: 11)).foregroundStyle(deckMuted)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(.black)
-            }
+        if let cover = studio.currentBriefCover {
+            Image(decorative: cover.image, scale: 1)
+                .resizable().scaledToFill()
+                .accessibilityLabel("磁带封签配图")
+        } else {
+            Text("配图待补 · 可继续试听")
+                .font(.system(size: 11)).foregroundStyle(deckMuted)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black)
         }
     }
 
     private var emptyTray: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: 3) {
             Image(systemName: studio.mode == .video ? "film" : "waveform")
-                .font(.system(size: 20, weight: .light)).foregroundStyle(deckAmber)
+                .font(.system(size: 15, weight: .light)).foregroundStyle(deckAmber)
                 .accessibilityHidden(true)
             Text(studio.openingVideo ? "正在读取视频" : studio.mode == .video ? "拖入或选择视频" : "一句话配乐")
                 .font(.system(size: 12, weight: .semibold)).foregroundStyle(deckInk)
@@ -276,8 +271,9 @@ private struct CassetteChamber: View {
                 }
             }
         }
+        .padding(.bottom, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .deckWell(Color(red: 0.088, green: 0.079, blue: 0.067), radius: 7)
+        .background(Color(red: 0.088, green: 0.079, blue: 0.067))
     }
 
     private var aperture: some View {
@@ -296,8 +292,44 @@ private struct CassetteChamber: View {
     }
 }
 
+struct CassetteLabelMask: Shape {
+    // All three finishes share the same label opening on the 1110 × 405 artwork.
+    private static let opening = CGRect(x: 111, y: 75, width: 887, height: 159)
+
+    static func frame(in size: CGSize) -> CGRect {
+        opening.applying(CGAffineTransform(scaleX: size.width / 1110, y: size.height / 405))
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let opening = Self.opening
+        func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+            CGPoint(x: rect.minX + (x - opening.minX) / opening.width * rect.width,
+                    y: rect.minY + (y - opening.minY) / opening.height * rect.height)
+        }
+        var path = Path()
+        path.move(to: point(129, 75))
+        path.addLine(to: point(980, 75))
+        path.addQuadCurve(to: point(998, 93), control: point(998, 75))
+        path.addLine(to: point(998, 216))
+        path.addQuadCurve(to: point(980, 234), control: point(998, 234))
+        path.addLine(to: point(826, 234))
+        path.addCurve(to: point(769, 204), control1: point(811, 215), control2: point(793, 204))
+        path.addQuadCurve(to: point(732, 212), control: point(750, 204))
+        path.addLine(to: point(377, 212))
+        path.addQuadCurve(to: point(338, 204), control: point(357, 204))
+        path.addCurve(to: point(280, 234), control1: point(315, 204), control2: point(295, 215))
+        path.addLine(to: point(129, 234))
+        path.addQuadCurve(to: point(111, 216), control: point(111, 234))
+        path.addLine(to: point(111, 93))
+        path.addQuadCurve(to: point(129, 75), control: point(111, 75))
+        path.closeSubpath()
+        return path
+    }
+}
+
 private struct PlayerDisplay: View {
     @ObservedObject var studio: Studio
+    @State private var showingCover = false
 
     var body: some View {
         VStack(spacing: 3) {
@@ -315,13 +347,19 @@ private struct PlayerDisplay: View {
                     videoStyleMenu
                 } else if studio.hasBriefResult {
                     if let artwork = studio.currentBriefCover {
-                        Label("\(artwork.kind.rawValue)配图", systemImage: artwork.kind == .concrete ? "photo" : "circle.lefthalf.filled")
-                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(deckAmber)
-                        .padding(.horizontal, 6).frame(height: 23)
-                        .deckWell(Color.white.opacity(0.07), radius: 4)
-                        .fixedSize()
-                        .help(artwork.explanation)
-                        .accessibilityHint(artwork.explanation)
+                        Button { showingCover = true } label: {
+                            Label("配图", systemImage: "photo")
+                        }
+                        .buttonStyle(KeyFace(small: true))
+                        .accessibilityIdentifier("cover-preview")
+                        .help("查看完整配图")
+                        .popover(isPresented: $showingCover) {
+                            Image(decorative: artwork.image, scale: 1)
+                                .resizable().scaledToFit()
+                                .frame(width: 436)
+                                .padding(10).deckSheet()
+                                .accessibilityLabel("完整配图")
+                        }
                     }
                     Button(action: studio.togglePlay) {
                         Image(systemName: studio.playing ? "pause.fill" : "play.fill")

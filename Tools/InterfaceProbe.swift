@@ -15,7 +15,7 @@ struct InterfaceProbe {
         try FileManager.default.createDirectory(at: targets, withIntermediateDirectories: true)
         try verify(DeckFinish.initial == .black, "Default finish")
         let studio = Studio(presetsURL: root.appendingPathComponent("temporary-presets.json"),
-                            previewRoot: root.appendingPathComponent("scratch", isDirectory: true))
+                            previewRoot: root.appendingPathComponent("scratch", isDirectory: true), localComparison: true)
         try await verifyOneLine(at: root, captures: targets)
         var checked: [String] = []
         try capture("01-空闲", studio, at: targets)
@@ -114,21 +114,14 @@ struct InterfaceProbe {
                    "preset persistence and deviation", "video analysis initial and editable result",
                    "bad file and retry", "edited video prompt reaches the renderer", "cancellation retains prior work",
                    "black default, three native finishes on four screens, bounded cover frame, A/V playback, WAV export",
-                   "one-line concrete and abstract covers, automatic and grouped styles, three independent redo routes"]
+                   "one-line covers, automatic and grouped styles, three independent redo routes"]
         print(checked)
     }
 
     @MainActor static func verifyOneLine(at root: URL, captures: URL) async throws {
         try verify(Set(MusicCategory.allCases.flatMap(\.styles)) == Set(Style.allCases), "An old music style was lost")
-        for text in ["清晨的咖啡馆", "雨夜里的老街", "海边日落", "安静的森林里一只猫", "rainy street"] {
-            try verify(BriefReading(text).automaticKind == .concrete, "Concrete classification for \(text)")
-        }
-        for text in ["莫名的心安", "说不清的怀念", "心里慢慢变平静", "心里下雨", "unexplained calm"] {
-            try verify(BriefReading(text).automaticKind == .abstract, "Abstract classification for \(text)")
-        }
-
         let studio = Studio(presetsURL: root.appendingPathComponent("brief-presets.json"),
-                            previewRoot: root.appendingPathComponent("scratch", isDirectory: true))
+                            previewRoot: root.appendingPathComponent("scratch", isDirectory: true), localComparison: true)
         defer { studio.releaseSession() }
         studio.seconds = 5
         studio.prompt = "清晨的咖啡馆"
@@ -138,12 +131,13 @@ struct InterfaceProbe {
         guard let first = studio.take, let cafe = studio.currentBriefCover else {
             throw WorkbenchError.message("Automatic café take or cover missing")
         }
-        try verify(cafe.kind == .concrete && cafe.explanation.contains("咖啡馆") && first.request.style == .warm,
-                   "Automatic café result")
-        try writeCover(cafe, to: captures.appendingPathComponent("一句话-具体配图.png"))
-        try capture("一句话-具体结果", studio, at: captures)
+        try verify(first.request.style == .warm, "Automatic café result")
+        try writeCover(cafe, to: captures.appendingPathComponent("一句话-咖啡馆配图.png"))
+        for finish in DeckFinish.allCases {
+            try capture("一句话-封签-\(finish.rawValue)", studio, finish: finish, at: captures)
+        }
 
-        studio.reworkBrief(.music, style: .builtIn(.bright), cover: .abstract)
+        studio.reworkBrief(.music, style: .builtIn(.bright))
         try await settle(studio)
         guard let refreshed = studio.take else { throw WorkbenchError.message("Missing music-only redo") }
         let oldAudio = try Data(contentsOf: first.file)
@@ -151,32 +145,32 @@ struct InterfaceProbe {
         try verify(refreshed.id != first.id && refreshed.request.style == .bright && oldAudio != updatedAudio &&
                    studio.currentBriefCover?.id == cafe.id, "Music-only redo overwrote the cover or reused audio")
 
-        studio.reworkBrief(.artwork, style: .builtIn(.ambient), cover: .abstract)
+        studio.reworkBrief(.artwork, style: .builtIn(.ambient))
         try await settle(studio)
         let forced = studio.currentBriefCover
         let audioAfterCover = try Data(contentsOf: refreshed.file)
         try verify(studio.take?.id == refreshed.id && studio.take?.request.style == .bright &&
-                   audioAfterCover == updatedAudio && forced?.kind == .abstract && forced?.id != cafe.id,
-                   "Cover-only redo rewrote music or ignored override")
+                   audioAfterCover == updatedAudio && forced != nil && forced?.id != cafe.id,
+                   "Cover-only redo rewrote music or kept the previous image")
         studio.previousTake()
         try verify(studio.take?.id == first.id && studio.currentBriefCover?.id == cafe.id,
                    "Returning to the previous take lost its image")
 
         studio.prompt = "莫名的心安"
-        studio.reworkBrief(.both, style: .automatic, cover: .automatic)
+        studio.reworkBrief(.both, style: .automatic)
         try await settle(studio)
         guard let calm = studio.currentBriefCover else { throw WorkbenchError.message("Missing calm cover") }
-        try verify(calm.kind == .abstract && calm.id != forced?.id && studio.take?.request.style == .ambient &&
+        try verify(calm.id != forced?.id && studio.take?.request.style == .ambient &&
                    studio.take?.id != refreshed.id && studio.textStyleChoice == .automatic,
                    "Both redo did not generate the abstract artwork and ambient track")
-        try writeCover(calm, to: captures.appendingPathComponent("一句话-抽象配图.png"))
-        try capture("一句话-抽象结果", studio, at: captures)
+        try writeCover(calm, to: captures.appendingPathComponent("一句话-心安配图.png"))
+        try capture("一句话-心安结果", studio, at: captures)
         try verify(studio.history.takes.count == 2, "Music history grew beyond two versions")
 
-        studio.reworkBrief(.artwork, style: .automatic, cover: .concrete)
+        studio.reworkBrief(.artwork, style: .automatic)
         try await settle(studio)
-        try verify(studio.currentBriefCover?.kind == .concrete &&
-                   studio.currentBriefCover?.explanation.contains("手动选择") == true, "Manual concrete artwork")
+        try verify(studio.currentBriefCover != nil && studio.currentBriefCover?.id != calm.id,
+                   "Redo should replace the image for an emotion-led line")
     }
 
     static func writeCover(_ cover: BriefCover, to destination: URL) throws {

@@ -17,7 +17,7 @@ enum CloudError: LocalizedError, Equatable {
         case .incompatibleAudio: return "云端音轨损坏、近乎无声，或与请求时长不符。"
         case .incompatibleImage: return "云端配图无法打开或画面尺寸异常。"
         case .incompatibleBalance: return "未能读取 Stability 余额，请稍后再查。"
-        case .imageText: return "配图出现了未请求的文字，可以重试。"
+        case .imageText: return "已拦截疑似文字或文档排版，可单独重做配图。"
         case .http(401): return "Stability 密钥无效或已撤销。"
         case .http(402): return "Stability 额度不足。"
         case .http(403): return "服务未接受这条描述，请修改后重试。"
@@ -231,37 +231,52 @@ extension MusicGroove {
 struct CloudCoverPrompt {
     let work: CoverWork
 
-    var kind: CoverChoice { work.choice == .automatic ? work.reading.automaticKind : work.choice }
-
     func fields(candidate: Int) -> [(String, String)] {
-        let literal = work.reading.literalSubjects
-        let subject = kind == .concrete
-            ? "Show the main subject and setting explicitly described by the user. Recognized visual cues: \(literal.isEmpty ? "follow the brief itself" : literal)."
-            : "Translate the atmosphere into purely abstract fields of light, texture and shape. No literal scenery, objects or people."
-        let style = kind == .concrete
-            ? "A cinematic editorial still with believable proportions, subtle texture and clear foreground separation."
-            : "An art-directed abstract record cover with intentional shapes and layered depth."
-        let composition = candidate == 0
-            ? "A wide panorama with one clear focal point, safely inside the central half. Keep important details away from the border."
-            : "A wide panorama with a stronger silhouette and generous negative space, keeping the focus inside the central half."
-        let palette = CoverColors(style: work.music, reading: work.reading)
-        let colors = [palette.deep, palette.mid, palette.light, palette.accent].map { (color: CoverPigment) -> String in
-            let red = Int(color.red * 255)
-            let green = Int(color.green * 255)
-            let blue = Int(color.blue * 255)
-            return String(format: "#%02X%02X%02X", red, green, blue)
-        }.joined(separator: ", ")
+        let emphasis = candidate == 0
+            ? "Build around one telling moment or visual detail."
+            : "Use a different viewpoint or distance and a different detail that conveys the same meaning."
+        let colors: String
+        switch work.music.profile.feel {
+        case .warm, .calm: colors = "muted warm tones with soft natural highlights"
+        case .sad, .eerie, .tense: colors = "deep cool shadows and subdued highlights"
+        case .spacious, .focused: colors = "cool tones with soft neutral highlights"
+        case .energetic, .playful, .festive: colors = "warm accents and lively contrast"
+        }
         let prompt = """
-        Visual brief: \(work.prompt)
-        Subject: \(subject)
-        Art direction: \(style) Echo the mood of \(work.music.profile.english) without illustrating instruments unless requested.
-        Composition: \(composition)
-        Light: natural and coherent. Follow the time of day and weather in the brief.
-        Color direction: \(colors), with controlled contrast and a cohesive color grade.
-        Deliver just the artwork, without a cassette mockup or frame. No text, captions, badges, signatures or watermarks.
+        One original wordless image inspired by this line: \(work.prompt)
+        Keep the places, actions, and objects that carry its meaning. \(observedDetails)
+        \(emphasis) If the line names a feeling without a scene, express that particular feeling through a trace, gesture, spatial relationship, or material change that belongs to the idea. Choose the medium that makes this clearest. Give the image a readable foreground and use light, texture and intentional negative space to carry the tone. Secondary color direction: \(colors). Keep the focal detail in the middle horizontal band.
         """
         return [("prompt", prompt), ("aspect_ratio", "21:9"), ("output_format", "png"),
-                ("negative_prompt", "letters, words, logos, watermarks, subtitles, malformed anatomy, duplicated limbs, garbled details, clutter")]
+                ("negative_prompt", "document, brochure, poster, infographic, presentation slide, book page, newspaper, user interface, columns of text, typography, captions, letters, numbers, logos, watermarks, borders, mockup, cassette, stock gradient wallpaper, decorative wave patterns, malformed anatomy, extra limbs")]
+    }
+
+    private var observedDetails: String {
+        let reading = work.reading
+        let setting: String?
+        switch reading.scene {
+        case .cafe: setting = "a café"
+        case .street: setting = "a street-level scene"
+        case .shore: setting = "a waterside scene"
+        case .mountain: setting = "a mountain landscape"
+        case .forest: setting = "a wooded setting"
+        case .room: setting = "an indoor scene"
+        case .transit: setting = "a train or transit setting"
+        case .garden: setting = "an outdoor garden or green space"
+        case .sky: setting = "an outdoor scene with a view of the sky"
+        case nil: setting = nil
+        }
+        let locale = reading.location.map { " in \($0)" } ?? ""
+        var direction = setting.map { ["Show \($0)\(locale)."] } ?? []
+        if reading.soakedShoes {
+            direction.append("Walking through puddles, with rain-soaked shoes and reflections on the wet ground clearly visible.")
+        } else if reading.rain {
+            direction.append("Show wet surfaces and soft rain reflections where appropriate.")
+        }
+        if reading.dimAfternoon {
+            direction.append("An overcast afternoon so dim it feels like evening.")
+        }
+        return direction.joined(separator: " ")
     }
 }
 
@@ -287,9 +302,7 @@ extension StabilityMedia {
             }
         }
         guard let best else { throw lastError }
-        return BriefCover(image: best.0, kind: prompt.kind,
-                          explanation: prompt.kind == .concrete ? "按原句里的场景或主体生成" : "用色彩和光影表达氛围",
-                          foregroundSubject: prompt.kind == .concrete)
+        return BriefCover(image: best.0)
     }
 
     private func inspectCover(_ data: Data) throws -> (CGImage, Float) {
@@ -304,12 +317,35 @@ extension StabilityMedia {
         }
         let text = VNRecognizeTextRequest()
         text.recognitionLevel = .accurate
+        text.recognitionLanguages = try text.supportedRecognitionLanguages().filter {
+            ["en-US", "zh-Hans", "zh-Hant"].contains($0)
+        }
+        text.minimumTextHeight = 0.012
+        text.usesLanguageCorrection = false
         try VNImageRequestHandler(cgImage: image).perform([text])
-        let visibleText = text.results?.contains { result in
+        let lines = text.results ?? []
+        let visibleText = lines.contains { result in
             guard let top = result.topCandidates(1).first else { return false }
             return top.confidence >= 0.68 && top.string.filter(\.isLetter).count >= 3
-        } ?? false
-        guard !visibleText else { throw CloudError.imageText }
+        }
+        // Synthesized writing can be illegible and still form the rows of a document.
+        let aspect = Double(width) / Double(height)
+        let horizontalLines = lines.compactMap { result -> CGRect? in
+            let box = result.boundingBox
+            guard box.width >= 0.04, box.height <= 0.09, box.width * aspect >= box.height * 2.8,
+                  let candidate = result.topCandidates(1).first, candidate.string.count >= 4 else { return nil }
+            return box
+        }
+        let hasTextLayout = horizontalLines.count >= 4 && horizontalLines.contains { reference in
+            let rows = horizontalLines.filter {
+                abs($0.minX - reference.minX) <= 0.025 && abs($0.midY - reference.midY) <= 0.20
+            }.map(\.midY).sorted()
+            let distinctRows = rows.reduce(into: [CGFloat]()) { distinct, y in
+                if distinct.last.map({ y - $0 >= 0.015 }) ?? true { distinct.append(y) }
+            }
+            return distinctRows.count >= 3
+        }
+        guard !visibleText, !hasTextLayout else { throw CloudError.imageText }
 
         // Contrast is a technical tie-breaker. It cannot assess subject accuracy or anatomy.
         let size = 32

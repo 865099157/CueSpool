@@ -4,13 +4,11 @@ struct BriefOptionsPanel: View {
     @ObservedObject var studio: Studio
     @Environment(\.dismiss) private var dismiss
     let redo: Bool
-    let submit: (BriefRevision, BriefStyleChoice, CoverChoice) -> Void
+    let submit: (BriefRevision, BriefStyleChoice) -> Void
 
     @State private var revision: BriefRevision = .both
     @State private var style: BriefStyleChoice
-    @State private var cover: CoverChoice = .automatic
-
-    init(studio: Studio, redo: Bool, submit: @escaping (BriefRevision, BriefStyleChoice, CoverChoice) -> Void) {
+    init(studio: Studio, redo: Bool, submit: @escaping (BriefRevision, BriefStyleChoice) -> Void) {
         self.studio = studio
         self.redo = redo
         self.submit = submit
@@ -34,14 +32,6 @@ struct BriefOptionsPanel: View {
                 Text(styleDetail)
                     .font(.caption).foregroundStyle(deckMuted)
             }
-            if revision != .music {
-                HStack(spacing: 10) {
-                    Text("配图方式")
-                    Spacer()
-                    ChoiceBar(selection: cover, choices: CoverChoice.allCases, name: \.rawValue) { cover = $0 }
-                        .frame(width: 210)
-                }
-            }
             if redo && revision != .both {
                 Text(revision == .music ? "保留当前配图原样。" : "保留当前音轨原样。")
                     .font(.caption).foregroundStyle(deckMuted)
@@ -55,7 +45,7 @@ struct BriefOptionsPanel: View {
                 }
                 Spacer()
                 Button(redo ? "开始重做" : style == .automatic ? "直接生成" : "开始生成") {
-                    submit(revision, style, cover)
+                    submit(revision, style)
                 }
                 .buttonStyle(KeyFace(emphasis: true, small: true))
                 .disabled(revision == .artwork ? !studio.canRedrawCover : !studio.canGenerate)
