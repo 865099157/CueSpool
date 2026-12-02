@@ -4,8 +4,8 @@ import ImageIO
 import Security
 import Vision
 
-enum CloudError: LocalizedError {
-    case missingKey, network, filtered, timedOut, incompatibleAudio, incompatibleImage, imageText
+enum CloudError: LocalizedError, Equatable {
+    case missingKey, network, filtered, timedOut, incompatibleAudio, incompatibleImage, incompatibleBalance, imageText
     case http(Int)
 
     var errorDescription: String? {
@@ -16,9 +16,10 @@ enum CloudError: LocalizedError {
         case .timedOut: return "等待云端超时，可稍后重试。"
         case .incompatibleAudio: return "云端音轨损坏、近乎无声，或与请求时长不符。"
         case .incompatibleImage: return "云端配图无法打开或画面尺寸异常。"
+        case .incompatibleBalance: return "未能读取 Stability 余额，请稍后再查。"
         case .imageText: return "配图出现了未请求的文字，可以重试。"
-        case .http(401): return "云端密钥无效，请重新连接 Stability。"
-        case .http(402): return "Stability 额度不足，请查看账户余额。"
+        case .http(401): return "Stability 密钥无效或已撤销。"
+        case .http(402): return "Stability 额度不足。"
         case .http(403): return "服务未接受这条描述，请修改后重试。"
         case .http(429): return "云端请求太多，请稍后重试。"
         case .http(let code): return "云端服务返回错误（\(code)）。"
@@ -69,6 +70,8 @@ enum CloudKey {
 }
 
 struct StabilityMedia: Sendable {
+    static let creditsPage = URL(string: "https://platform.stability.ai/dashboard/billing")!
+
     let session: URLSession
     let pollInterval: Duration
 
@@ -106,7 +109,15 @@ struct StabilityMedia: Sendable {
         return data
     }
 
+    func balance(key: String) async throws -> Double {
+        let (data, status) = try await send("v1/user/balance", key: key, accept: "application/json", maxBytes: 8192)
+        guard status == 200, let balance = try? JSONDecoder().decode(Balance.self, from: data),
+              balance.credits.isFinite, balance.credits >= 0 else { throw CloudError.incompatibleBalance }
+        return balance.credits
+    }
+
     private struct Job: Decodable { let id: String }
+    private struct Balance: Decodable { let credits: Double }
 
     private func send(_ path: String, fields: [(String, String)]? = nil, key: String, accept: String,
                       maxBytes: Int) async throws -> (Data, Int) {
@@ -136,7 +147,11 @@ struct StabilityMedia: Sendable {
         guard (200...299).contains(http.statusCode) else { throw CloudError.http(http.statusCode) }
         if http.value(forHTTPHeaderField: "finish-reason") == "CONTENT_FILTERED" { throw CloudError.filtered }
         guard data.count <= maxBytes else {
-            throw accept == "image/*" ? CloudError.incompatibleImage : CloudError.incompatibleAudio
+            switch accept {
+            case "image/*": throw CloudError.incompatibleImage
+            case "application/json": throw CloudError.incompatibleBalance
+            default: throw CloudError.incompatibleAudio
+            }
         }
         return (data, http.statusCode)
     }
@@ -152,27 +167,43 @@ struct CloudMusicPrompt {
         let cues = MusicCues(request)
         let lead = (cues.requestedInstrument ?? style.lead).english
         let pulse = cues.drums ? style.groove.descriptionForCloud : "no percussion"
-        let shape: String
-        if request.loop {
-            shape = "Start on the downbeat. Return to the same harmonic and rhythmic point for a seamless loop; no fade."
-        } else if request.seconds <= 8 {
-            shape = "One short recognizable phrase. Leave room for a clear resolved ending before the cut."
-        } else {
-            shape = "Introduce one short motif early, develop it with a restrained variation in the middle, then resolve naturally before the end. Keep the pulse steady."
-        }
         let production = candidate == 0
             ? "Warm, clean stereo with natural articulation and controlled transients."
-            : "Airy, uncluttered alternate take. More space between phrases and slightly less layering."
+            : "Clean stereo alternate with different voicings and articulations. Keep the opening as musically full as the main theme."
         let prompt = """
-        Instrumental \(style.english) for video, approximately \(request.bpm) BPM and \(request.seconds) seconds.
+        TrackType: Music. Instrumental \(style.english) for video, approximately \(request.bpm) BPM and \(request.seconds) seconds.
         User brief: \(request.prompt)
         Production notes where consistent with the brief: \(lead), supported by \(style.harmony.english); \(pulse). \(cues.feel.rawValue) mood.
-        \(shape)
-        \(production) Keep room for narration. No voice, humming, crowd noise, or abrupt cuts. Original composition only.
+        Arrangement: \(arrangement)
+        \(production) Use harmony, register or rhythm for contrast without a volume jump. Keep room for narration. No voice, humming, crowd noise, or abrupt cuts. Original composition only.
         """
         return [("model", "stable-audio-3"), ("prompt", prompt), ("duration", String(request.seconds)),
                 ("seed", String(seed(candidate: candidate))), ("steps", "8"),
                 ("cfg_scale", candidate == 0 ? "3" : "2"), ("output_format", "wav")]
+    }
+
+    private var arrangement: String {
+        let seconds = request.seconds
+        let opening = "Start the motif in the first beat with immediate harmonic or low-register support from the requested instruments. Use lower notes or voicings for solo material. Skip empty pads, long fades and slow layer-by-layer introductions."
+        if request.loop {
+            return "\(opening) Establish the repeating groove or harmonic movement immediately. Any small variation happens in the first half. Return to the same harmonic and rhythmic point for a seamless loop with no fade."
+        }
+        if seconds <= 8 {
+            return "\(opening) Use one complete phrase, with its strongest gesture near the middle and a clean resolution before the cut."
+        }
+        let peakStart = seconds * 36 / 100
+        let peakEnd = seconds / 2
+        if seconds <= 20 {
+            return "\(opening) State the full theme by 2 seconds. Give it one clear lift around \(peakStart)–\(peakEnd) seconds and use the remaining time to develop and resolve the phrase. Skip a separate bridge."
+        }
+        let intro = min(3, max(1, seconds / 24))
+        let theme = min(6, max(2, seconds / 16))
+        let bridgeStart = seconds * 22 / 100
+        let bridgeEnd = seconds * 32 / 100
+        let resolve = seconds * 88 / 100
+        return """
+        \(opening) If an intro is needed, keep it under \(intro) seconds. State the full theme by \(theme) seconds. Keep meaningful arrangement underneath it throughout the opening. If a bridge fits the style, make it a brief contrast around \(bridgeStart)–\(bridgeEnd) seconds. Deliver the first peak or a clear harmonic or textural lift around \(peakStart)–\(peakEnd) seconds. Carry that energy into a developed return with an optional second lift. Begin the natural resolution around \(resolve) seconds.
+        """
     }
 }
 

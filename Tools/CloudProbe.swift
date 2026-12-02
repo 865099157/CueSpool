@@ -61,6 +61,25 @@ struct CloudProbe {
         config.protocolClasses = [CloudFixture.self]
         let session = URLSession(configuration: config)
         let media = StabilityMedia(session: session, pollInterval: .milliseconds(15))
+        let shortPrompt = Dictionary(uniqueKeysWithValues: CloudMusicPrompt(
+            request: MusicRequest(prompt: "solo piano, no drums", seconds: 12)
+        ).fields(candidate: 0))
+        try check(shortPrompt["duration"] == "12" && shortPrompt["prompt"]?.contains("first beat") == true &&
+                  shortPrompt["prompt"]?.contains("full theme by 2 seconds") == true &&
+                  shortPrompt["prompt"]?.contains("Skip a separate bridge") == true &&
+                  shortPrompt["prompt"]?.contains("no percussion") == true,
+                  "Short music cue should have immediate substance and one lift")
+        let longPrompt = Dictionary(uniqueKeysWithValues: CloudMusicPrompt(
+            request: MusicRequest(prompt: "narration bed", seconds: 120)
+        ).fields(candidate: 1))
+        try check(longPrompt["duration"] == "120" && longPrompt["prompt"]?.contains("brief contrast around 26–38 seconds") == true &&
+                  longPrompt["prompt"]?.contains("first peak or a clear harmonic or textural lift around 43–60 seconds") == true,
+                  "Long alternate should also request a front-loaded bridge and payoff")
+        let loopPrompt = Dictionary(uniqueKeysWithValues: CloudMusicPrompt(
+            request: MusicRequest(prompt: "ambient loop", seconds: 8, loop: true)
+        ).fields(candidate: 0))
+        try check(loopPrompt["prompt"]?.contains("seamless loop with no fade") == true &&
+                  loopPrompt["prompt"]?.contains("first beat") == true, "Loop treatment should retain an immediate start and matched ending")
         try check(BriefReading("雾散后露出江边重叠的山，古筝和竹笛").automaticKind == .concrete &&
                   BriefReading("心里的海岸，心里慢慢安静").automaticKind == .abstract &&
                   BriefReading("心里下雨，街角咖啡馆还有灯").automaticKind == .concrete,
@@ -72,9 +91,12 @@ struct CloudProbe {
                   request.value(forHTTPHeaderField: "Authorization") == "Bearer test-fixture" else { return (400, Data()) }
             let (photoStatus, musicStatus, polls) = state.record(path)
             switch path {
+            case "/v1/user/balance":
+                guard request.httpMethod == "GET", request.httpBody == nil else { return (400, Data()) }
+                return (200, Data(#"{"credits":9.25}"#.utf8))
             case "/v2beta/audio/stable-audio/text-to-audio":
                 guard request.httpMethod == "POST" else { return (400, Data()) }
-                return musicStatus == 401 ? (401, Data()) : (202, job)
+                return (400...599).contains(musicStatus) ? (musicStatus, Data()) : (202, job)
             case "/v2beta/stable-image/generate/ultra":
                 return (photoStatus, photoStatus == 200 ? image : Data())
             case "/v2beta/audio/results/" + String(repeating: "a", count: 64):
@@ -91,8 +113,11 @@ struct CloudProbe {
 
         missing.prompt = "傍晚的老街，钢琴和低音提琴"
         missing.create()
-        try check(missing.phase == .failed && missing.canRetryGeneration && missing.take == nil && state.paths.isEmpty,
+        try check(missing.phase == .failed && missing.canRetryGeneration && missing.take == nil &&
+                  missing.cloudFailure == .missingKey && state.paths.isEmpty,
                   "Missing configuration fell through or sent requests")
+        let balance = try await media.balance(key: "test-fixture")
+        try check(balance == 9.25, "Balance enquiry did not return the official credit value")
 
         studio.prompt = "雨夜的小咖啡馆，一只猫靠窗，深夜爵士"
         studio.seconds = 12
@@ -100,7 +125,8 @@ struct CloudProbe {
         try await settle(studio)
         guard let take = studio.take else { throw WorkbenchError.message("Audio was lost after image failure") }
         try check(take.engine == .cloud && take.duration == 12 && studio.currentBriefCover == nil &&
-                  studio.phase == .failed && studio.canRetryGeneration && !studio.keptPreviousAudio,
+                  studio.phase == .failed && studio.canRetryGeneration && !studio.keptPreviousAudio &&
+                  studio.cloudFailure == .http(402) && studio.failureSummary.contains("配图未生成"),
                   "The partial result did not retain the finished cloud audio")
         let mediaFile = (studio.player.currentItem?.asset as? AVURLAsset)?.url
         try check(mediaFile == take.file, "Native player did not open the processed cloud WAV")
@@ -109,7 +135,7 @@ struct CloudProbe {
         state.configuration(photo: 200, music: 200)
         studio.retryGeneration()
         try await settle(studio)
-        try check(studio.phase == .success && studio.take?.id == take.id &&
+        try check(studio.phase == .success && studio.take?.id == take.id && studio.cloudFailure == nil &&
                   studio.currentBriefCover?.kind == .concrete &&
                   state.paths.filter { $0.hasSuffix("text-to-audio") }.count == audioCount,
                   "Cover retry submitted another music job or lost the original version")
@@ -118,7 +144,15 @@ struct CloudProbe {
         studio.reworkBrief(.music, style: .builtIn(.rock), cover: .automatic)
         try await settle(studio)
         try check(studio.phase == .failed && studio.take?.id == take.id && studio.keptPreviousAudio &&
-                  studio.failureSummary.contains("密钥"), "Cloud error triggered replacement or hid the reason")
+                  studio.cloudFailure == .http(401) && studio.failureSummary.contains("密钥"),
+                  "Cloud error triggered replacement or hid the reason")
+
+        state.configuration(photo: 200, music: 402)
+        studio.retryGeneration()
+        try await settle(studio)
+        try check(studio.cloudFailure == .http(402) && studio.failureSummary.contains("未生成新音乐") &&
+                  studio.take?.id == take.id && studio.keptPreviousAudio,
+                  "Insufficient credits did not distinguish the previous take from a new take")
 
         state.configuration(photo: 200, music: 202)
         studio.retryGeneration()

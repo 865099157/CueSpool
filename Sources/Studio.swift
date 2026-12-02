@@ -63,6 +63,7 @@ final class Studio: ObservableObject {
     @Published var isError = false
     @Published private(set) var generationLabel = "正在生成配乐"
     @Published private(set) var failureSummary = "操作失败，请重试"
+    @Published private(set) var cloudFailure: CloudError?
     @Published private(set) var keptPreviousAudio = false
     @Published var cacheBytes: UInt64 = 0
     @Published var polishing = false
@@ -430,7 +431,7 @@ final class Studio: ObservableObject {
         let key = selectedEngine == .cloud ? cloudKey() : nil
         if selectedEngine == .cloud && key == nil {
             let reason = CloudError.missingKey.localizedDescription
-            publish(reason, error: true, summary: reason, retry: retry)
+            publish(reason, error: true, summary: "尚未连接 Stability", cloudFailure: .missingKey, retry: retry)
             return
         }
         let candidateCount = UserDefaults.standard.bool(forKey: Self.cloudCandidatesPreference) ? 2 : 1
@@ -516,7 +517,9 @@ final class Studio: ObservableObject {
                     take = next
                     refreshPlayback()
                     if shouldDraw, case .failure(let error) = cover {
-                        publish(error.localizedDescription, error: true, summary: "音乐已就绪，配图未完成",
+                        publish(error.localizedDescription, error: true,
+                                summary: "音乐可试听 · 配图未生成。\(error.localizedDescription)",
+                                cloudFailure: error as? CloudError,
                                 retry: { [weak self] in self?.redrawCover(coverChoice) })
                     } else {
                         publish(nil, phase: .success)
@@ -527,10 +530,9 @@ final class Studio: ObservableObject {
             } catch {
                 if token.isCancelled { publish("生成已取消，已有试听保留", phase: .cancelled) }
                 else {
-                    let remainder = take == nil ? "未生成音轨。" : "未生成新音轨，保留上一版供试听。"
-                    publish("生成失败 · \(error.localizedDescription) \(remainder)", error: true,
-                            summary: (error as? CloudError)?.localizedDescription ?? "音乐生成失败，请重试",
-                            previousAudio: take != nil, retry: retry)
+                    publish(error.localizedDescription, error: true,
+                            summary: "未生成新音乐 · \(error.localizedDescription)",
+                            previousAudio: take != nil, cloudFailure: error as? CloudError, retry: retry)
                 }
             }
             cacheBytes = (try? workspace.ownedBytes()) ?? 0
@@ -581,7 +583,8 @@ final class Studio: ObservableObject {
         let key = localComparison ? nil : cloudKey()
         if !localComparison && key == nil {
             let reason = CloudError.missingKey.localizedDescription
-            publish(reason, error: true, summary: reason, retry: { [weak self] in self?.redrawCover(choice) })
+            publish(reason, error: true, summary: "配图未生成 · 尚未连接 Stability",
+                    cloudFailure: .missingKey, retry: { [weak self] in self?.redrawCover(choice) })
             return
         }
         let count = UserDefaults.standard.bool(forKey: Self.cloudCandidatesPreference) ? 2 : 1
@@ -599,10 +602,11 @@ final class Studio: ObservableObject {
                 briefResults[current.id] = BriefResult(cover: artwork, choice: existing.choice)
                 publish(nil, phase: .success)
             } else {
-                let details: String
-                if case .failure(let error) = result { details = error.localizedDescription }
-                else { details = "配图未生成，已有结果已保留。" }
-                publish(details, error: true, summary: "配图生成失败，可单独重试",
+                let error: Error
+                if case .failure(let cause) = result { error = cause }
+                else { error = CloudError.incompatibleImage }
+                publish(error.localizedDescription, error: true,
+                        summary: "配图未更新 · \(error.localizedDescription)", cloudFailure: error as? CloudError,
                         retry: { [weak self] in self?.redrawCover(choice) })
             }
             cancellation = nil
@@ -759,14 +763,15 @@ final class Studio: ObservableObject {
     }
 
     private func publish(_ message: String?, error: Bool = false, phase next: StudioPhase? = nil, summary: String? = nil,
-                         previousAudio: Bool = false, retry: (() -> Void)? = nil) {
+                         previousAudio: Bool = false, cloudFailure: CloudError? = nil, retry: (() -> Void)? = nil) {
         notice = message
         retryAction = retry
         keptPreviousAudio = previousAudio
+        self.cloudFailure = cloudFailure
         isError = error
         if error {
             phase = .failed
-            failureSummary = summary ?? "操作失败，请查看详情"
+            failureSummary = summary ?? message ?? "操作失败，请重试"
         }
         else if let next { phase = next }
         else if phase == .failed { phase = take == nil ? .idle : .success }

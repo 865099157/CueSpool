@@ -74,6 +74,10 @@ private struct HomePanel: View {
                     .font(.system(size: 17, weight: .bold)).tracking(1.8)
                     .foregroundStyle(finish.palette.nameplateInk)
                 Spacer()
+                SettingsLink { Label("云端 API", systemImage: "link") }
+                    .buttonStyle(TextKey())
+                    .fixedSize()
+                    .accessibilityIdentifier("cloud-settings")
                 FinishMenu(selection: $finish)
                 ChoiceBar(selection: studio.mode, choices: InputMode.allCases, name: \.rawValue) { studio.setMode($0) }
                     .frame(width: 150).disabled(studio.working)
@@ -160,8 +164,10 @@ private struct HomePanel: View {
             if studio.mode == .video {
                 key("上一版", "backward.end.fill", action: studio.previousTake)
                     .disabled(studio.history.takes.count < 2 || studio.working)
-                key("专业", "slider.horizontal.3", action: openProfessional)
-                    .accessibilityLabel("专业调整")
+            }
+            key("专业", "slider.horizontal.3", action: openProfessional)
+                .accessibilityLabel("专业调整")
+            if studio.mode == .video {
                 key("曲库", "music.note.list") { openWindow(id: "trends") }
                     .accessibilityLabel("热门追踪与免费曲库")
             }
@@ -364,7 +370,6 @@ private struct PlayerDisplay: View {
 
 struct StatusLine: View {
     @ObservedObject var studio: Studio
-    @State private var showingDetails = false
 
     var body: some View {
         HStack(spacing: 6) {
@@ -380,19 +385,17 @@ struct StatusLine: View {
                 Text("\(Int(min(1, max(0, fraction)) * 100))%")
                     .font(.system(size: 10, design: .monospaced)).foregroundStyle(deckAmber)
             }
-            if studio.isError, let details = studio.notice, details != title {
-                Button("详情") { showingDetails = true }
-                    .buttonStyle(TextKey()).accessibilityIdentifier("status-details")
-                    .popover(isPresented: $showingDetails) {
-                        Text(details).font(.callout).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .frame(width: 300, alignment: .leading).padding(12).deckSheet()
-                    }
-            }
-            if studio.isError && title == CloudError.missingKey.localizedDescription {
-                SettingsLink { Text("连接") }
+            switch studio.cloudFailure {
+            case .missingKey, .http(401):
+                SettingsLink { Text(studio.cloudFailure == .missingKey ? "连接 Stability" : "更换密钥") }
                     .buttonStyle(TextKey()).fixedSize()
                     .accessibilityIdentifier("connect-cloud")
+            case .http(402):
+                Link("查看余额", destination: StabilityMedia.creditsPage)
+                    .buttonStyle(TextKey()).fixedSize()
+                    .accessibilityIdentifier("stability-balance-link")
+            default:
+                EmptyView()
             }
         }.frame(minHeight: 23, alignment: .leading)
     }

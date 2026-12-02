@@ -12,8 +12,11 @@ mkdir -p "$launch_directory"
 staging=$(mktemp -d /private/tmp/bgm-final-app.XXXXXX)
 app="$staging/CueSpool.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-xcrun swiftc -O -whole-module-optimization -swift-version 5 -target arm64-apple-macosx14.0 \
-  Sources/*.swift -o "$app/Contents/MacOS/CueSpool"
+for architecture in arm64 x86_64; do
+  xcrun swiftc -O -whole-module-optimization -swift-version 5 -target "${architecture}-apple-macosx14.0" \
+    Sources/*.swift -o "$staging/CueSpool-$architecture"
+done
+xcrun lipo -create "$staging/CueSpool-arm64" "$staging/CueSpool-x86_64" -output "$app/Contents/MacOS/CueSpool"
 cp -X Resources/deck-*.jpg "$app/Contents/Resources/"
 bash Tools/build-icon.sh "$app/Contents/Resources/Cassette.icns"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -25,8 +28,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleDisplayName</key><string>CueSpool</string>
 <key>CFBundleExecutable</key><string>CueSpool</string>
 <key>CFBundleIconFile</key><string>Cassette</string>
-<key>CFBundleVersion</key><string>5</string>
-<key>CFBundleShortVersionString</key><string>0.4.1</string>
+<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>0.4.4</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>NSHighResolutionCapable</key><true/>

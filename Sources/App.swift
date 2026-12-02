@@ -34,6 +34,8 @@ struct WorkbenchApp: App {
                     .disabled(openProfessional == nil)
                 Button("热门 BGM 追踪与查找…") { openWindow(id: "trends") }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
+                Divider()
+                SettingsLink { Text("连接 Stability…") }
             }
         }
         Window("热门 BGM 追踪与查找", id: "trends") {
@@ -54,28 +56,45 @@ private struct CloudSettings: View {
     @State private var key = ""
     @State private var connected = false
     @State private var error: String?
+    @State private var balance: Double?
+    @State private var checking = false
 
     var body: some View {
         Form {
-            Section("云端生成") {
-                Text("使用 Stability 生成音乐和配图。点击生成时会发送文字描述并按服务费率扣除额度。")
+            Section("连接 Stability") {
+                Text("在 Stability 注册并创建个人 API 密钥。验证后，CueSpool 会将密钥保存到你的 Mac 钥匙串。")
                     .fixedSize(horizontal: false, vertical: true)
-                SecureField(connected ? "输入新密钥可替换现有连接" : "Stability API 密钥", text: $key)
+                HStack {
+                    Link("申请 Stability API 密钥", destination: URL(string: "https://platform.stability.ai/dashboard/api-keys")!)
+                    Spacer()
+                    Link("服务费率", destination: URL(string: "https://docs.stability.ai/pricing")!)
+                }
+                SecureField(connected ? "粘贴新密钥以替换" : "粘贴 Stability API 密钥", text: $key)
+                    .disabled(checking)
                     .accessibilityIdentifier("stability-key")
                 HStack {
-                    Button("保存到钥匙串") {
-                        update {
-                            try CloudKey.save(key)
-                            key = ""
-                            connected = true
-                        }
-                    }.disabled(key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    if connected {
-                        Button("断开连接") { update { try CloudKey.remove(); connected = false } }
-                    }
+                    Button("验证并保存", action: saveKey)
+                        .disabled(checking || key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("stability-save-verified")
+                    if checking { ProgressView().controlSize(.small).accessibilityLabel("正在验证 Stability") }
                     Spacer()
-                    Link("获取密钥", destination: URL(string: "https://platform.stability.ai/account/keys")!)
-                    Link("查看费率", destination: URL(string: "https://platform.stability.ai/pricing")!)
+                }
+                Text("验证只查询 Stability 账户余额。音乐和配图由你自己的 Stability 账户计费。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if connected {
+                    HStack {
+                        Label("密钥已保存", systemImage: "checkmark.circle")
+                        Spacer()
+                        Button("查询余额", action: checkBalance)
+                            .disabled(checking)
+                            .accessibilityIdentifier("stability-check-balance")
+                        Button("移除密钥", role: .destructive, action: removeKey)
+                            .disabled(checking)
+                    }
+                    if let balance {
+                        Text("Stability 余额 \(balance.formatted(.number.precision(.fractionLength(0...2)))) 积分")
+                            .monospacedDigit()
+                    }
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
@@ -83,13 +102,57 @@ private struct CloudSettings: View {
             Text("会增加等待时间和额度消耗。应用会筛除无效媒体，并按技术指标挑选一个。")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        .padding(20).frame(width: 440)
+        .padding(20).frame(width: 480)
         .onAppear { connected = CloudKey.read() != nil }
     }
 
-    private func update(_ action: () throws -> Void) {
-        do { try action(); error = nil }
-        catch { self.error = error.localizedDescription }
+    private func removeKey() {
+        do {
+            try CloudKey.remove()
+            connected = false
+            error = nil
+            balance = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func saveKey() {
+        let candidate = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty, !candidate.contains(where: \.isWhitespace) else {
+            error = "请粘贴完整的 Stability API 密钥。"
+            return
+        }
+        verify(candidate, saving: true)
+    }
+
+    private func checkBalance() {
+        guard let saved = CloudKey.read() else {
+            connected = false
+            error = CloudError.missingKey.localizedDescription
+            return
+        }
+        verify(saved, saving: false)
+    }
+
+    private func verify(_ candidate: String, saving: Bool) {
+        checking = true
+        balance = nil
+        error = nil
+        Task {
+            defer { checking = false }
+            do {
+                let credits = try await StabilityMedia().balance(key: candidate)
+                if saving {
+                    try CloudKey.save(candidate)
+                    key = ""
+                    connected = true
+                }
+                balance = credits
+            } catch {
+                self.error = error.localizedDescription
+            }
+        }
     }
 }
 
