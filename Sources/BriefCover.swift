@@ -62,9 +62,9 @@ struct BriefReading: Sendable {
         let places: [(Scene, [String])] = [
             (.cafe, ["咖啡馆", "咖啡厅", "咖啡店", "小咖啡馆", "cafe", "coffee shop"]),
             (.transit, ["车站", "站台", "火车", "列车", "地铁", "train", "platform"]),
-            (.shore, ["海边", "海岸", "海滩", "海浪", "大海", "海面", "湖边", "湖面", "beach", "coast", "sea", "ocean", "lake"]),
+            (.shore, ["海边", "海岸", "海滩", "海浪", "大海", "海面", "湖边", "湖面", "江边", "河岸", "河面", "河畔", "beach", "coast", "sea", "ocean", "lake", "riverbank", "riverside"]),
             (.street, ["街道", "老街", "街角", "巷子", "马路", "公路", "城市", "街头", "street", "alley", "city", "road"]),
-            (.mountain, ["群山", "远山", "山间", "山脉", "山顶", "雪山", "山谷", "mountain", "hills"]),
+            (.mountain, ["群山", "远山", "山间", "山脉", "山顶", "雪山", "山谷", "重叠的山", "山峰", "山峦", "mountain", "mountains", "hills"]),
             (.forest, ["森林", "林间", "树林", "松树", "林道", "forest", "woods", "pine trees"]),
             (.garden, ["花园", "花田", "公园", "草地", "田野", "春花", "garden", "meadow", "flowers"]),
             (.room, ["房间", "卧室", "窗前", "窗边", "客厅", "厨房", "屋里", "room", "bedroom", "by the window"]),
@@ -81,10 +81,10 @@ struct BriefReading: Sendable {
             (.boat, ["小船", "渔船", "帆船", "船只", "boat", "sailboat"]),
             (.piano, ["弹钢琴", "一台钢琴", "钢琴前", "playing piano", "at the piano"]),
         ]
-        let metaphor = words.has(["心里下雨", "心里有雨", "心里放晴", "心中的海", "心里的一束光"])
-        let foundScene = places.first { words.has($0.1) }?.0
-        scene = metaphor && foundScene == .sky ? nil : foundScene
-        var literalObjects = objects.filter { words.has($0.1) }.map(\.0)
+        let mentalImages = ["心里下雨", "心里有雨", "心里放晴", "心中的海", "心里的海岸", "心里的一束光"]
+        let literal = BriefWords(mentalImages.reduce(prompt) { $0.replacingOccurrences(of: $1, with: "") })
+        scene = places.first { literal.has($0.1) }?.0
+        var literalObjects = objects.filter { literal.has($0.1) }.map(\.0)
         if words.has(["两个人", "two people"]), let person = literalObjects.firstIndex(of: .person) {
             literalObjects.insert(.person, at: person)
         }
@@ -111,7 +111,7 @@ struct BriefReading: Sendable {
         } else {
             light = .day
         }
-        rain = !metaphor && words.has(["下雨", "雨夜", "雨后", "雨天", "雨水", "rain", "rainy"])
+        rain = literal.has(["下雨", "雨夜", "雨后", "雨天", "雨水", "rain", "rainy"])
 
         let explicit: [(Style, [String])] = [
             (.lofi, ["lo-fi", "lofi", "低保真"]), (.jazz, ["爵士", "jazz", "swing jazz"]),

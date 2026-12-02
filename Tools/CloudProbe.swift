@@ -61,6 +61,10 @@ struct CloudProbe {
         config.protocolClasses = [CloudFixture.self]
         let session = URLSession(configuration: config)
         let media = StabilityMedia(session: session, pollInterval: .milliseconds(15))
+        try check(BriefReading("雾散后露出江边重叠的山，古筝和竹笛").automaticKind == .concrete &&
+                  BriefReading("心里的海岸，心里慢慢安静").automaticKind == .abstract &&
+                  BriefReading("心里下雨，街角咖啡馆还有灯").automaticKind == .concrete,
+                  "Literal scene disappeared, or a metaphor was read as a real scene")
         let state = ReplyState()
         let job = Data(("{\"id\":\"" + String(repeating: "a", count: 64) + "\"}").utf8)
         CloudFixture.reply = { request in
