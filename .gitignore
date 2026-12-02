@@ -1,0 +1,11 @@
+.build/
+dist/
+__pycache__/
+.DS_Store
+/.agents/
+/.learning-loop/
+/AGENTS.md
+.env
+.env.*
+*.pem
+*.p12

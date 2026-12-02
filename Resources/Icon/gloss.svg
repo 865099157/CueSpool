@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="body" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#42413a"/><stop offset="1" stop-color="#171714"/>
+    </linearGradient>
+    <linearGradient id="metal" x1="0" x2="0" y1="0" y2="1" gradientUnits="objectBoundingBox">
+      <stop stop-color="#f5dbaf"/><stop offset=".44" stop-color="#e8bb87"/><stop offset="1" stop-color="#9d6a44"/>
+    </linearGradient>
+  </defs>
+  <rect x="9" y="9" width="110" height="110" rx="26" fill="url(#body)" stroke="#565149"/>
+  <path fill="#0c0b0a" d="M33 37h62q7 0 9 7l9 42q2 10-8 10H23q-10 0-8-10l9-42q2-7 9-7Z"/>
+  <path fill="url(#metal)" d="M33 33h62q7 0 9 7l9 42q2 10-8 10H23q-10 0-8-10l9-42q2-7 9-7Z"/>
+  <path d="M34 37h60" stroke="#fff0d0" stroke-opacity=".82" stroke-width="1.6" stroke-linecap="round"/>
+  <rect x="28" y="46" width="72" height="27" rx="13.5" fill="#4d362a"/>
+  <circle cx="40" cy="59.5" r="9" fill="#221e18" stroke="#dbae79" stroke-width="2"/>
+  <circle cx="88" cy="59.5" r="9" fill="#221e18" stroke="#dbae79" stroke-width="2"/>
+  <rect x="54" y="57" width="20" height="5" rx="2" fill="#dfb284"/>
+  <path fill="#663f2e" d="M48 81h32l5 11H43Z"/>
+</svg>

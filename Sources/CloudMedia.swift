@@ -1,0 +1,435 @@
+import AVFoundation
+import Foundation
+import ImageIO
+import Security
+import Vision
+
+enum CloudError: LocalizedError {
+    case missingKey, network, filtered, timedOut, incompatibleAudio, incompatibleImage, imageText
+    case http(Int)
+
+    var errorDescription: String? {
+        switch self {
+        case .missingKey: return "请先在「设置 → 云端生成」连接 Stability。"
+        case .network: return "无法连接云端，请检查网络后重试。"
+        case .filtered: return "内容未通过服务检查，请修改描述后重试。"
+        case .timedOut: return "等待云端超时，可稍后重试。"
+        case .incompatibleAudio: return "云端音轨损坏、近乎无声，或与请求时长不符。"
+        case .incompatibleImage: return "云端配图无法打开或画面尺寸异常。"
+        case .imageText: return "配图出现了未请求的文字，可以重试。"
+        case .http(401): return "云端密钥无效，请重新连接 Stability。"
+        case .http(402): return "Stability 额度不足，请查看账户余额。"
+        case .http(403): return "服务未接受这条描述，请修改后重试。"
+        case .http(429): return "云端请求太多，请稍后重试。"
+        case .http(let code): return "云端服务返回错误（\(code)）。"
+        }
+    }
+}
+
+enum CloudKey {
+    private static var query: [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword,
+         kSecAttrService as String: "local.bgm-workbench.stability",
+         kSecAttrAccount as String: "Stability"]
+    }
+
+    static func read() -> String? {
+        var item: CFTypeRef?
+        var lookup = query
+        lookup[kSecReturnData as String] = true
+        guard SecItemCopyMatching(lookup as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data, let value = String(data: data, encoding: .utf8), !value.isEmpty else { return nil }
+        return value
+    }
+
+    static func save(_ value: String) throws {
+        let value = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !value.unicodeScalars.contains(where: { CharacterSet.whitespacesAndNewlines.contains($0) }) else {
+            throw WorkbenchError.message("请输入有效的服务密钥。")
+        }
+        let data = Data(value.utf8)
+        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var fresh = query
+            fresh[kSecValueData as String] = data
+            guard SecItemAdd(fresh as CFDictionary, nil) == errSecSuccess else {
+                throw WorkbenchError.message("无法保存到本机钥匙串。")
+            }
+        } else if status != errSecSuccess {
+            throw WorkbenchError.message("无法更新本机钥匙串。")
+        }
+    }
+
+    static func remove() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw WorkbenchError.message("无法清除本机钥匙串中的连接。")
+        }
+    }
+}
+
+struct StabilityMedia: Sendable {
+    let session: URLSession
+    let pollInterval: Duration
+
+    init(session: URLSession? = nil, pollInterval: Duration = .seconds(5)) {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 180
+        self.session = session ?? URLSession(configuration: configuration, delegate: NoRedirect(), delegateQueue: nil)
+        self.pollInterval = pollInterval
+    }
+
+    func audio(_ fields: [(String, String)], key: String) async throws -> Data {
+        let path = "v2beta/audio/stable-audio/text-to-audio"
+        let (job, status) = try await send(path, fields: fields, key: key, accept: "audio/*", maxBytes: 8192)
+        guard status == 202, let id = try? JSONDecoder().decode(Job.self, from: job).id,
+              id.utf8.count == 64, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw CloudError.incompatibleAudio
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: .seconds(240))
+        while clock.now < deadline {
+            try await Task.sleep(for: pollInterval)
+            let (result, status) = try await send("v2beta/audio/results/\(id)", key: key, accept: "audio/*",
+                                                  maxBytes: Int(PreviewStorage.maximumTrack))
+            if status == 200 { return result }
+            guard status == 202 else { throw CloudError.incompatibleAudio }
+        }
+        throw CloudError.timedOut
+    }
+
+    func image(_ fields: [(String, String)], key: String) async throws -> Data {
+        let (data, status) = try await send("v2beta/stable-image/generate/ultra", fields: fields,
+                                           key: key, accept: "image/*", maxBytes: 20 * 1024 * 1024)
+        guard status == 200 else { throw CloudError.incompatibleImage }
+        return data
+    }
+
+    private struct Job: Decodable { let id: String }
+
+    private func send(_ path: String, fields: [(String, String)]? = nil, key: String, accept: String,
+                      maxBytes: Int) async throws -> (Data, Int) {
+        try Task.checkCancellation()
+        let url = URL(string: "https://api.stability.ai/\(path)")!
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        request.setValue(accept, forHTTPHeaderField: "Accept")
+        if let fields {
+            let boundary = UUID().uuidString
+            request.httpMethod = "POST"
+            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+            let form = fields.map { name, value in
+                "--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n"
+            }.joined() + "--\(boundary)--\r\n"
+            request.httpBody = Data(form.utf8)
+        }
+        let (data, response): (Data, URLResponse)
+        do {
+            (data, response) = try await session.data(for: request)
+        } catch {
+            try Task.checkCancellation()
+            if (error as? URLError)?.code == .timedOut { throw CloudError.timedOut }
+            throw CloudError.network
+        }
+        guard let http = response as? HTTPURLResponse else { throw CloudError.network }
+        guard (200...299).contains(http.statusCode) else { throw CloudError.http(http.statusCode) }
+        if http.value(forHTTPHeaderField: "finish-reason") == "CONTENT_FILTERED" { throw CloudError.filtered }
+        guard data.count <= maxBytes else {
+            throw accept == "image/*" ? CloudError.incompatibleImage : CloudError.incompatibleAudio
+        }
+        return (data, http.statusCode)
+    }
+}
+
+struct CloudMusicPrompt {
+    let request: MusicRequest
+
+    func seed(candidate: Int) -> Int { max(1, request.seed) + candidate }
+
+    func fields(candidate: Int) -> [(String, String)] {
+        let style = request.style.profile
+        let cues = MusicCues(request)
+        let lead = (cues.requestedInstrument ?? style.lead).english
+        let pulse = cues.drums ? style.groove.descriptionForCloud : "no percussion"
+        let shape: String
+        if request.loop {
+            shape = "Start on the downbeat. Return to the same harmonic and rhythmic point for a seamless loop; no fade."
+        } else if request.seconds <= 8 {
+            shape = "One short recognizable phrase. Leave room for a clear resolved ending before the cut."
+        } else {
+            shape = "Introduce one short motif early, develop it with a restrained variation in the middle, then resolve naturally before the end. Keep the pulse steady."
+        }
+        let production = candidate == 0
+            ? "Warm, clean stereo with natural articulation and controlled transients."
+            : "Airy, uncluttered alternate take. More space between phrases and slightly less layering."
+        let prompt = """
+        Instrumental \(style.english) for video, approximately \(request.bpm) BPM and \(request.seconds) seconds.
+        User brief: \(request.prompt)
+        Production notes where consistent with the brief: \(lead), supported by \(style.harmony.english); \(pulse). \(cues.feel.rawValue) mood.
+        \(shape)
+        \(production) Keep room for narration. No voice, humming, crowd noise, or abrupt cuts. Original composition only.
+        """
+        return [("model", "stable-audio-3"), ("prompt", prompt), ("duration", String(request.seconds)),
+                ("seed", String(seed(candidate: candidate))), ("steps", "8"),
+                ("cfg_scale", candidate == 0 ? "3" : "2"), ("output_format", "wav")]
+    }
+}
+
+extension MusicGroove {
+    fileprivate var descriptionForCloud: String {
+        switch self {
+        case .fingerpick: return "natural fingerpicked pulse"
+        case .shuffle: return "relaxed swung pulse, brushed drums"
+        case .rock: return "steady backbeat with live drums"
+        case .electronic: return "controlled electronic pulse and kick"
+        case .broken: return "a soft, slightly syncopated pocket"
+        case .lyrical: return "sparse lyrical phrases and light rhythmic accompaniment"
+        case .drone: return "slow rhythmic movement with ample silence"
+        case .pulse: return "a restrained repeating ostinato"
+        case .orchestral: return "measured orchestral accents with gradual development"
+        case .festival: return "lively traditional percussion with clear accents"
+        case .waltz: return "a gently lilting waltz pulse"
+        case .opening: return "a clear opening accent and short intro phrase"
+        case .ending: return "an understated pulse that settles toward the end"
+        case .transition: return "one concise rise and landing accent"
+        }
+    }
+}
+
+struct CloudCoverPrompt {
+    let work: CoverWork
+
+    var kind: CoverChoice { work.choice == .automatic ? work.reading.automaticKind : work.choice }
+
+    func fields(candidate: Int) -> [(String, String)] {
+        let literal = work.reading.literalSubjects
+        let subject = kind == .concrete
+            ? "Show the main subject and setting explicitly described by the user. Recognized visual cues: \(literal.isEmpty ? "follow the brief itself" : literal)."
+            : "Translate the atmosphere into purely abstract fields of light, texture and shape. No literal scenery, objects or people."
+        let style = kind == .concrete
+            ? "A cinematic editorial still with believable proportions, subtle texture and clear foreground separation."
+            : "An art-directed abstract record cover with intentional shapes and layered depth."
+        let composition = candidate == 0
+            ? "A wide panorama with one clear focal point, safely inside the central half. Keep important details away from the border."
+            : "A wide panorama with a stronger silhouette and generous negative space, keeping the focus inside the central half."
+        let palette = CoverColors(style: work.music, reading: work.reading)
+        let colors = [palette.deep, palette.mid, palette.light, palette.accent].map { (color: CoverPigment) -> String in
+            let red = Int(color.red * 255)
+            let green = Int(color.green * 255)
+            let blue = Int(color.blue * 255)
+            return String(format: "#%02X%02X%02X", red, green, blue)
+        }.joined(separator: ", ")
+        let prompt = """
+        Visual brief: \(work.prompt)
+        Subject: \(subject)
+        Art direction: \(style) Echo the mood of \(work.music.profile.english) without illustrating instruments unless requested.
+        Composition: \(composition)
+        Light: natural and coherent. Follow the time of day and weather in the brief.
+        Color direction: \(colors), with controlled contrast and a cohesive color grade.
+        Deliver just the artwork, without a cassette mockup or frame. No text, captions, badges, signatures or watermarks.
+        """
+        return [("prompt", prompt), ("aspect_ratio", "21:9"), ("output_format", "png"),
+                ("negative_prompt", "letters, words, logos, watermarks, subtitles, malformed anatomy, duplicated limbs, garbled details, clutter")]
+    }
+}
+
+extension StabilityMedia {
+    func cover(_ work: CoverWork, key: String, count: Int) async throws -> BriefCover {
+        let prompt = CloudCoverPrompt(work: work)
+        var best: (CGImage, Float)?
+        var lastError: Error = CloudError.incompatibleImage
+        for index in 0..<count {
+            do {
+                let data = try await image(prompt.fields(candidate: index), key: key)
+                try Task.checkCancellation()
+                let result = try inspectCover(data)
+                if best == nil || result.1 > best!.1 { best = result }
+            } catch {
+                try Task.checkCancellation()
+                lastError = error
+                switch error as? CloudError {
+                case .incompatibleImage?, .imageText?: continue
+                default: break
+                }
+                break
+            }
+        }
+        guard let best else { throw lastError }
+        return BriefCover(image: best.0, kind: prompt.kind,
+                          explanation: prompt.kind == .concrete ? "按原句里的场景或主体生成" : "用色彩和光影表达氛围",
+                          foregroundSubject: prompt.kind == .concrete)
+    }
+
+    private func inspectCover(_ data: Data) throws -> (CGImage, Float) {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int,
+              (600...4096).contains(width), (300...2048).contains(height),
+              Double(width) / Double(height) > 2, Double(width) / Double(height) < 2.6,
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            throw CloudError.incompatibleImage
+        }
+        let text = VNRecognizeTextRequest()
+        text.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: image).perform([text])
+        let visibleText = text.results?.contains { result in
+            guard let top = result.topCandidates(1).first else { return false }
+            return top.confidence >= 0.68 && top.string.filter(\.isLetter).count >= 3
+        } ?? false
+        guard !visibleText else { throw CloudError.imageText }
+
+        // Contrast is a technical tie-breaker. It cannot assess subject accuracy or anatomy.
+        let size = 32
+        var pixels = [UInt8](repeating: 0, count: size * size)
+        return try pixels.withUnsafeMutableBytes { buffer in
+            guard let context = CGContext(data: buffer.baseAddress, width: size, height: size,
+                                          bitsPerComponent: 8, bytesPerRow: size,
+                                          space: CGColorSpaceCreateDeviceGray(),
+                                          bitmapInfo: CGImageAlphaInfo.none.rawValue) else {
+                throw CloudError.incompatibleImage
+            }
+            context.draw(image, in: CGRect(x: 0, y: 0, width: size, height: size))
+            let samples = buffer.bindMemory(to: UInt8.self).map { Float($0) / 255 }
+            let sum = samples.reduce(0, +)
+            let mean = sum / Float(samples.count)
+            let spread = samples.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / Float(samples.count)
+            guard spread > 0.0001 else { throw CloudError.incompatibleImage }
+            return (image, -abs(spread - 0.065))
+        }
+    }
+
+    func track(_ request: MusicRequest, storage: PreviewStorage, key: String, count: Int,
+               token: Cancellation) async throws -> Take {
+        let destination = try storage.prepare()
+        let staging = destination.deletingLastPathComponent().appendingPathComponent("candidate.wav")
+        defer { storage.discard(staging) }
+        let prompt = CloudMusicPrompt(request: request)
+        var best: (data: Data, metrics: CloudAudioMetrics, seed: Int)?
+        var lastError: Error = CloudError.incompatibleAudio
+        for index in 0..<count {
+            do {
+                let fields = prompt.fields(candidate: index)
+                let data = try await audio(fields, key: key)
+                try token.check()
+                try Self.validateWave(data)
+                try data.write(to: staging, options: .atomic)
+                let metrics: CloudAudioMetrics
+                do { metrics = try CloudAudioMetrics(staging, seconds: request.seconds, token: token) }
+                catch {
+                    try token.check()
+                    throw CloudError.incompatibleAudio
+                }
+                if best == nil || metrics.score > best!.metrics.score {
+                    best = (data, metrics, prompt.seed(candidate: index))
+                }
+            } catch {
+                try Task.checkCancellation()
+                try token.check()
+                lastError = error
+                if case .incompatibleAudio? = error as? CloudError { continue }
+                break
+            }
+        }
+        guard let best else { throw lastError }
+        try token.check()
+        do {
+            try best.data.write(to: staging, options: .atomic)
+            try best.metrics.master(staging, to: destination, loop: request.loop, token: token)
+            storage.discard(staging)
+            try storage.validate(destination)
+            try token.check()
+            var applied = request
+            applied.seed = best.seed
+            return Take(file: destination, duration: best.metrics.duration, request: applied, peaks: try waveform(of: destination), engine: .cloud)
+        } catch {
+            storage.discard(destination)
+            throw error
+        }
+    }
+
+    private static func validateWave(_ data: Data) throws {
+        guard data.count > 44, data.prefix(4) == Data("RIFF".utf8),
+              data.dropFirst(8).prefix(4) == Data("WAVE".utf8) else { throw CloudError.incompatibleAudio }
+    }
+}
+
+private struct CloudAudioMetrics {
+    let duration: Double
+    let gain: Float
+    let score: Double
+
+    init(_ url: URL, seconds: Int, token: Cancellation) throws {
+        let file = try AVAudioFile(forReading: url)
+        let format = file.processingFormat
+        let duration = Double(file.length) / format.sampleRate
+        guard (1...2).contains(format.channelCount), (16_000...96_000).contains(format.sampleRate),
+              abs(duration - Double(seconds)) <= max(0.35, Double(seconds) * 0.03),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else {
+            throw CloudError.incompatibleAudio
+        }
+
+        var sum = 0.0
+        var peak: Float = 0
+        var clipped = 0
+        var samples = 0
+        var active = 0
+        var blocks = 0
+        while file.framePosition < file.length {
+            try token.check()
+            try file.read(into: buffer)
+            guard buffer.frameLength > 0, let channels = buffer.floatChannelData else { throw CloudError.incompatibleAudio }
+            var blockEnergy = 0.0
+            var count = 0
+            for c in 0..<Int(format.channelCount) {
+                for frame in 0..<Int(buffer.frameLength) {
+                    let sample = channels[c][frame]
+                    guard sample.isFinite else { throw CloudError.incompatibleAudio }
+                    peak = max(peak, abs(sample))
+                    if abs(sample) > 0.99 { clipped += 1 }
+                    blockEnergy += Double(sample * sample)
+                    count += 1
+                }
+            }
+            sum += blockEnergy
+            samples += count
+            blocks += 1
+            if blockEnergy / Double(count) > 0.000032 { active += 1 }
+        }
+        let rms = sqrt(sum / Double(max(1, samples)))
+        let continuity = Double(active) / Double(max(1, blocks))
+        let clipRatio = Double(clipped) / Double(max(1, samples))
+        guard rms > 0.0008, peak > 0.005, continuity > 0.15, clipRatio < 0.05 else {
+            throw CloudError.incompatibleAudio
+        }
+        self.duration = duration
+        gain = min(0.89 / peak, Float(0.10 / rms), 4)
+        score = continuity - 12 * clipRatio - abs(duration - Double(seconds)) / Double(seconds)
+    }
+
+    func master(_ input: URL, to output: URL, loop: Bool, token: Cancellation) throws {
+        let reader = try AVAudioFile(forReading: input)
+        let format = reader.processingFormat
+        let writer = try AVAudioFile(forWriting: output, settings: [
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: format.channelCount, AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false
+        ])
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8192) else { throw CloudError.incompatibleAudio }
+        let rampFrames = max(1, Int64(format.sampleRate * 0.018))
+        while reader.framePosition < reader.length {
+            try token.check()
+            let start = reader.framePosition
+            try reader.read(into: buffer)
+            guard buffer.frameLength > 0, let channels = buffer.floatChannelData else { throw CloudError.incompatibleAudio }
+            for frame in 0..<Int(buffer.frameLength) {
+                let position = start + Int64(frame)
+                let edge = min(position, reader.length - 1 - position)
+                let ramp = loop ? 1 : min(1, Float(edge) / Float(rampFrames))
+                for channel in 0..<Int(format.channelCount) { channels[channel][frame] *= gain * ramp }
+            }
+            try writer.write(from: buffer)
+        }
+    }
+}
