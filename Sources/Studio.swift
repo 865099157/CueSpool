@@ -68,6 +68,7 @@ final class Studio: ObservableObject {
     @Published var cacheBytes: UInt64 = 0
     @Published var polishing = false
     @Published var pendingRewrite: String?
+    @Published var lastOrigin: String?
     @Published private(set) var textStyleChoice: BriefStyleChoice = .automatic
     @Published private var briefResults: [UUID: BriefResult] = [:]
 
@@ -466,6 +467,7 @@ final class Studio: ObservableObject {
             return
         }
         let isBrief = mode == .text
+        lastOrigin = isBrief ? "来自：你的描述「\(String(envelope.prompt.prefix(min(18, envelope.prompt.count))))\(envelope.prompt.count > 18 ? "…" : "")」" : nil
         let reading = isBrief ? BriefReading(envelope.prompt) : nil
         let arrangement = patch == nil ? reading.map { arrangeBrief($0, selection: styleChoice ?? textStyleChoice) } : nil
         var settings = arrangement?.request ?? envelope

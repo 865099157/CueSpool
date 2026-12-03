@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 struct WorkbenchApp: App {
     @StateObject private var studio = Studio()
     @StateObject private var trendCenter = TrendCenter()
+    @StateObject private var giftCenter = GiftCenter()
     @AppStorage(DeckFinish.preference) private var finish = DeckFinish.initial
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.openProfessional) private var openProfessional
@@ -15,6 +16,7 @@ struct WorkbenchApp: App {
         Window("CueSpool", id: "workbench") {
             WorkbenchView(studio: studio, finish: $finish)
                 .onAppear { lifecycle.studio = studio }
+                .onReceive(studio.$take) { giftCenter.observe(take: $0) }
                 .task { await trendCenter.pollLocalInbox() }
                 .background { DeckWindow().frame(width: 1, height: 1) }
                 .environment(\.deckFinish, finish)
@@ -34,6 +36,8 @@ struct WorkbenchApp: App {
                     .disabled(openProfessional == nil)
                 Button("热门 BGM 追踪与查找…") { openWindow(id: "trends") }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
+                Button("写给你的音乐…") { openWindow(id: "gifts") }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
                 Divider()
                 SettingsLink { Text("连接 Stability…") }
             }
@@ -47,6 +51,14 @@ struct WorkbenchApp: App {
         }
         .defaultSize(width: 780, height: 585)
         .windowResizability(.contentMinSize)
+        Window("写给你的音乐", id: "gifts") {
+            GiftPage(center: giftCenter, studio: studio, finish: $finish)
+                .background { DeckWindow().frame(width: 1, height: 1) }
+                .environment(\.deckFinish, finish)
+                .preferredColorScheme(.dark)
+        }
+        .defaultSize(width: 560, height: 520)
+        .windowResizability(.contentSize)
         Settings { CloudSettings() }
     }
 }
