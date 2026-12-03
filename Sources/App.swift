@@ -101,9 +101,79 @@ private struct CloudSettings: View {
             Toggle("每项生成两个候选", isOn: $moreCandidates)
             Text("会增加等待时间和额度消耗。应用会筛除无效媒体，并按技术指标挑选一个。")
                 .font(.caption).foregroundStyle(.secondary)
+            Section("Claude 提示词优化") {
+                Text("可选。保存 Anthropic API 密钥后，可在主页点「优化」让 Claude 改写配乐说明。验证后密钥保存到你的 Mac 钥匙串，改写按你的 Anthropic 账户费率计费。")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Link("申请 Anthropic API 密钥", destination: URL(string: "https://console.anthropic.com/settings/keys")!)
+                    Spacer()
+                    Link("账单说明", destination: URL(string: "https://console.anthropic.com/settings/billing")!)
+                }
+                SecureField(claudeConnected ? "已保存密钥；粘贴新密钥以替换" : "粘贴 Anthropic API 密钥", text: $claudeKey)
+                    .disabled(claudeChecking)
+                    .accessibilityIdentifier("anthropic-key")
+                HStack {
+                    Button("验证并保存", action: saveClaudeKey)
+                        .disabled(claudeChecking || claudeKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .accessibilityIdentifier("anthropic-save-verified")
+                    if claudeChecking { ProgressView().controlSize(.small).accessibilityLabel("正在验证 Anthropic") }
+                    Spacer()
+                }
+                Text("验证只发送一条最小请求。留空输入框可继续查看已保存状态。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if claudeConnected {
+                    HStack {
+                        Label("密钥已保存", systemImage: "checkmark.circle")
+                        Spacer()
+                        Button("移除密钥", role: .destructive, action: removeClaudeKey)
+                            .disabled(claudeChecking)
+                            .accessibilityIdentifier("anthropic-remove")
+                    }
+                }
+                if let claudeError { Text(claudeError).foregroundStyle(.red) }
+            }
         }
         .padding(20).frame(width: 480)
-        .onAppear { connected = CloudKey.read() != nil }
+        .onAppear {
+            connected = CloudKey.read() != nil
+            claudeConnected = AnthropicKey.read() != nil
+        }
+    }
+
+    @State private var claudeKey = ""
+    @State private var claudeConnected = false
+    @State private var claudeError: String?
+    @State private var claudeChecking = false
+
+    private func saveClaudeKey() {
+        let candidate = claudeKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !candidate.isEmpty, !candidate.contains(where: \.isWhitespace) else {
+            claudeError = "请粘贴完整的 Anthropic API 密钥。"
+            return
+        }
+        claudeChecking = true
+        claudeError = nil
+        Task {
+            defer { claudeChecking = false }
+            do {
+                try await ClaudePromptClient.verify(key: candidate)
+                try AnthropicKey.save(candidate)
+                claudeKey = ""
+                claudeConnected = true
+            } catch {
+                self.claudeError = error.localizedDescription
+            }
+        }
+    }
+
+    private func removeClaudeKey() {
+        do {
+            try AnthropicKey.remove()
+            claudeConnected = false
+            claudeError = nil
+        } catch {
+            self.claudeError = error.localizedDescription
+        }
     }
 
     private func removeKey() {
